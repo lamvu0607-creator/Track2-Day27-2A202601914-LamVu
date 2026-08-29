@@ -1,0 +1,75 @@
+from __future__ import annotations
+
+import json
+from collections import deque
+from pathlib import Path
+from typing import Any
+
+
+def load_graph(path: str | Path) -> dict[str, list[str]]:
+    with open(path, "r", encoding="utf-8") as f:
+        payload = json.load(f)
+    return payload["dataset_lineage"] if "dataset_lineage" in payload else payload
+
+
+def get_downstream_assets(graph: dict[str, list[str]], start: str) -> list[str]:
+    """Return transitive downstream assets in BFS order, excluding start."""
+    seen = {start}
+    q: deque[str] = deque([start])
+    out: list[str] = []
+    while q:
+        node = q.popleft()
+        for child in graph.get(node, []):
+            if child not in seen:
+                seen.add(child)
+                out.append(child)
+                q.append(child)
+    return out
+
+
+def get_column_downstream(
+    column_graph: dict[str, list[str]], start_column: str
+) -> list[str]:
+    """Return transitive downstream columns in BFS order, excluding start_column."""
+    seen = {start_column}
+    q: deque[str] = deque([start_column])
+    out: list[str] = []
+    while q:
+        curr = q.popleft()
+        for child in column_graph.get(curr, []):
+            if child not in seen:
+                seen.add(child)
+                out.append(child)
+                q.append(child)
+    return out
+
+
+def extract_dbt_dataset_graph(manifest_path: str | Path) -> dict[str, list[str]]:
+    """Parse dbt manifest.json to extract clean model-level lineage."""
+    path = Path(manifest_path)
+    if not path.exists():
+        return {}
+    with open(path, "r", encoding="utf-8") as f:
+        manifest = json.load(f)
+
+    # Build friendly node name mapping
+    nodes = manifest.get("nodes", {})
+    sources = manifest.get("sources", {})
+    name_map: dict[str, str] = {}
+
+    for uid, node in nodes.items():
+        name_map[uid] = node.get("name", uid)
+    for uid, src in sources.items():
+        name_map[uid] = f"{src.get('source_name', 'src')}.{src.get('name', uid)}"
+
+    graph: dict[str, list[str]] = {}
+    child_map = manifest.get("child_map", {})
+    for parent_id, children in child_map.items():
+        parent_name = name_map.get(parent_id, parent_id)
+        # Filter down to models/exposures
+        child_names = [name_map.get(c, c) for c in children if not c.startswith("test.")]
+        if child_names:
+            graph.setdefault(parent_name, []).extend(child_names)
+            graph[parent_name] = list(dict.fromkeys(graph[parent_name]))
+
+    return graph
